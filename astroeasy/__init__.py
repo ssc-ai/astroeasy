@@ -35,6 +35,7 @@ from astroeasy.models import (
     ImageMetadata,
     MatchedStar,
     SolveResult,
+    Verification,
     WCSResult,
     WCSStatus,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "ImageMetadata",
     "MatchedStar",
     "SolveResult",
+    "Verification",
     "WCSResult",
     "WCSStatus",
     # Constants

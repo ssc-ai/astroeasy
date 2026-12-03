@@ -11,8 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 1.2.3 was prepared but never published. Its changes (configurable search radius and odds-to-solve,
 and the `solve_field_aggressive` config fix, listed under [1.2.3] below) first ship in this release.
 
-Same inputs now give the same solution on every host. Through 1.2.x they did not, and on MDP survey
-fields the image centre moved by up to 0.9″ (about a pixel) between two otherwise identical runs.
+The verify step no longer depends on the host's default solver config. Through 1.2.x it did, so the
+same inputs, solver release, indices and CPU limit gave different solutions on different hosts: on MDP
+survey fields the image centre moved by up to 0.9″ (about a pixel) between two otherwise identical runs.
 
 ### Fixed
 
@@ -26,6 +27,17 @@ fields the image centre moved by up to 0.9″ (about a pixel) between two otherw
 - **A failed verify step was ignored.** Neither runner checked its exit status, so the first-pass WCS
   was returned as if verified. A solve whose verify step fails now fails, and solve-field's output is
   logged.
+- **A verify step that found nothing still counted, and the local runner never verified a caller's
+  map.** solve-field exits 0 whether or not it confirms the map it is given; it writes nothing when it
+  finds no solution, and when the map fails it goes on to solve the field blind. The files an earlier
+  step left in the run directory therefore passed for the verify step's result: with astrometry.net
+  0.99 and its own test index, a map nothing confirms came back unchanged as a success through the
+  Docker runner. The local runner skipped the verify step for a map the caller supplied, because it
+  looked for the `.match` file only a solve leaves. Now both runners run the step, the earlier solution
+  is set aside first, and only the step's own outputs count. `SolveResult.verification` says what it
+  found: `verified` (a solution that agrees with the map it was given), `replaced` (a solution somewhere
+  else), or nothing, in which case a fresh solve's first pass is returned as it was, labelled
+  `unverified`, and a caller's map fails.
 - **The verify step replaced the solution's reference-star list.** It rewrites `<base>.rdls` with the
   stars of whichever index it settles on, usually the deepest: hundreds of mostly faint stars instead of
   the solving index's few dozen. That file is what a solve returns as `matched_stars`, so a working
@@ -43,7 +55,10 @@ fields the image centre moved by up to 0.9″ (about a pixel) between two otherw
   releases. `read_solver_revision()` reports which release a host has, for run provenance.
 - **`verify_solution`** (default `True`). Set `False` to skip the verify/re-tweak step and return the
   solve's own, unverified solution, so whether it runs is configuration rather than an accident of the
-  host. Verifying an existing WCS always runs.
+  host. Verifying an existing WCS always runs, on both runners.
+- **`SolveResult.verification`** (`Verification`: `verified`, `replaced`, `unverified`, `not_run`;
+  `None` when there is no solution). A replacement keeps the verify step's reference-star list, since
+  the solve's belongs to another field; a verified solve keeps the solve's.
 
 ### Changed
 
@@ -55,7 +70,8 @@ fields the image centre moved by up to 0.9″ (about a pixel) between two otherw
   re-tweak and sees no change. A host whose verify step was failing now gets the re-tweaked solutions,
   which differ by up to about a pixel. Hosts with any astrometry.net other than 0.99 must install 0.99
   (see the README) or opt out. To keep the previous behaviour of hosts whose verify step was
-  failing, set `verify_solution: false`.
+  failing, set `verify_solution: false`. A caller's map that nothing confirms now fails on both runners;
+  the cascade's T3 tier then escalates to its blind T4 tier instead of accepting the map unchanged.
 
 ## [1.2.3] - 2026-08-14 (never published; ships in 1.3.0)
 

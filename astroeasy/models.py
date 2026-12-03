@@ -46,6 +46,20 @@ class WCSStatus(str, Enum):
     TIMEOUT = "timeout"
 
 
+class Verification(str, Enum):
+    """What the verify step showed about the map it was given: the first pass, or a caller's map.
+
+    solve-field's verify step exits 0 whether or not it confirmed anything, and when the map fails it goes
+    on to solve the field blind, so a zero exit alone says nothing. Only the step's own fresh outputs
+    count (see ``astroeasy.dotnet.runner._solve_then_verify``).
+    """
+
+    VERIFIED = "verified"  # it found a solution that agrees with the map it was given
+    REPLACED = "replaced"  # it found a solution somewhere else: a replacement, not a confirmation
+    UNVERIFIED = "unverified"  # it found nothing; a fresh solve's first pass is returned as it was
+    NOT_RUN = "not_run"  # the verify step was turned off
+
+
 @dataclass
 class WCSResult:
     """Hybrid WCS representation - raw data + conversion methods.
@@ -182,6 +196,8 @@ class SolveResult:
         matched_stars: List of catalog stars matched to detections.
         detections: Original detections that were submitted for solving.
         image_metadata: Metadata about the solved image.
+        verification: What the verify step showed about the returned map; None when there is no solution,
+            or when the solve did not go through astrometry.net's verify step at all.
     """
 
     success: bool
@@ -190,6 +206,7 @@ class SolveResult:
     matched_stars: list[MatchedStar]
     detections: list[Detection]
     image_metadata: ImageMetadata
+    verification: Verification | None = None
 
 
 @dataclass

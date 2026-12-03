@@ -28,9 +28,15 @@ def run_against_local(
         verify_command: Optional verification command to run after solving.
 
     Returns:
-        True if solve was successful, False otherwise.
+        With a solve: True if it left a .match file and the verify step, if any, ran. With only a verify
+        step: True if the step ran. solve-field exits 0 whether or not the step confirmed anything, so the
+        caller judges that from the files the step wrote (``runner._solve_then_verify``).
     """
     logger.debug(f"[run_against_local] run_directory: {run_directory}")
+
+    if solve_field_command is None and verify_command:
+        # Verifying a map the caller set up: there is no solve, so no .match to wait for.
+        return _run_verify(verify_command, run_directory)
 
     # Run the first solve-field command
     if solve_field_command:
@@ -66,27 +72,32 @@ def run_against_local(
         logger.debug(f"[run_against_local] files in run_directory: {[f.name for f in files]}")
 
     if verify_command and successful_fit:
-        # Run the verification command
-        result = subprocess.run(
-            verify_command.split(),
-            capture_output=True,
-            text=True,
-            cwd=run_directory,
-            env=_SOLVE_ENV,
-        )
-        if result.returncode != 0:
-            # Keeping the first-pass WCS here would make the answer depend on whether this host's
-            # verify step can run, so a solve whose verify failed is not a solve.
-            logger.error(
-                f"[run_against_local] verification step failed (solve-field returned "
-                f"{result.returncode}); discarding this solution"
-            )
-            for line in f"{result.stdout}\n{result.stderr}".strip().split("\n")[-10:]:
-                logger.error(f"[solve-field verify] {line}")
-            return False
-        logger.info("[run_against_local] verification step complete")
+        return _run_verify(verify_command, run_directory)
 
     return successful_fit
+
+
+def _run_verify(verify_command: str, run_directory: Path) -> bool:
+    """Run the verify step; True if it ran (exit 0)."""
+    result = subprocess.run(
+        verify_command.split(),
+        capture_output=True,
+        text=True,
+        cwd=run_directory,
+        env=_SOLVE_ENV,
+    )
+    if result.returncode != 0:
+        # Keeping the first-pass WCS here would make the answer depend on whether this host's
+        # verify step can run, so a solve whose verify failed is not a solve.
+        logger.error(
+            f"[run_against_local] verification step failed (solve-field returned "
+            f"{result.returncode}); discarding this solution"
+        )
+        for line in f"{result.stdout}\n{result.stderr}".strip().split("\n")[-10:]:
+            logger.error(f"[solve-field verify] {line}")
+        return False
+    logger.info("[run_against_local] verification step complete")
+    return True
 
 
 def test_dotnet_install() -> bool:

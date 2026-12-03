@@ -20,8 +20,8 @@ def run_against_container(
     """Run solve-field inside a Docker container.
 
     Args:
-        solve_field_command: The solve-field command to execute. If None, assumes
-            sources.wcs already exists and only runs verification.
+        solve_field_command: The solve-field command to execute. If None, only the verify step runs,
+            on the map its command names.
         run_directory: Working directory containing sources.fits and config files.
         indices_path: Host path to astrometry.net index files.
         docker_image: Name of the Docker image to use.
@@ -29,7 +29,9 @@ def run_against_container(
         output_dir: Optional directory for logging output.
 
     Returns:
-        True if solve was successful (sources.match file exists), False otherwise.
+        With a solve: True if it left a .match file and the verify step, if any, ran. With only a verify
+        step: True if the step ran. solve-field exits 0 whether or not the step confirmed anything, so the
+        caller judges that from the files the step wrote (``runner._solve_then_verify``).
     """
     base_docker_command = [
         "docker",
@@ -71,8 +73,10 @@ def run_against_container(
             # Log what files were created for debugging
             files = list(run_directory.iterdir())
             logger.debug(f"[run_against_container] files: {[f.name for f in files]}")
+    elif verify_command:
+        logger.info("No solve-field command provided, running the verify step only")
+        successful_fit = True
     else:
-        logger.info("No solve-field command provided, checking for existing WCS")
         successful_fit = len(list(run_directory.glob("*.wcs"))) > 0
 
     # Store astrometry logs if output_dir is provided

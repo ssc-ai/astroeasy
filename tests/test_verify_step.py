@@ -34,7 +34,7 @@ def recorded_commands(monkeypatch):
                 "cfg": (Path(run_directory) / "astrometry.cfg").read_text(),
             }
         )
-        return False
+        return None  # no solution
 
     monkeypatch.setattr(dotnet_runner, "_solve_then_verify", record)
     # The solver-version pin is tested on its own; keep it out of the way here.
@@ -212,59 +212,4 @@ class TestVerifyCanBeTurnedOff:
         assert call["verify"] is None
 
 
-class TestVerifyKeepsTheSolvesStarList:
-    """The verify step improves the WCS; it must not also swap the reference-star list.
-
-    solve-field's verify step re-checks the solution against every index covering the field and
-    rewrites `<base>.rdls` with the stars of whichever index it settles on, usually the deepest: hundreds
-    of mostly faint stars instead of the solving index's few dozen. That list is what a solve returns as
-    its reference stars, and swapping it moved what a downstream pipeline measured (MDP: fewer correlated
-    observations) even though the verified WCS itself fits the catalog better. The fix runs the two
-    steps separately and keeps the solve's list.
-    """
-
-    @pytest.fixture
-    def steps(self, tmp_path):
-        """A fake runner: the solve writes the solve's star list, the verify step overwrites it."""
-        log = []
-
-        def make(solve_ok=True, verify_ok=True):
-            def run(solve_command, verify_command):
-                log.append((solve_command, verify_command))
-                if solve_command:
-                    (tmp_path / "sources.rdls").write_bytes(b"solve stars")
-                    return solve_ok
-                (tmp_path / "sources.rdls").write_bytes(b"deep-index stars")
-                return verify_ok
-
-            return run
-
-        return make, log
-
-    def test_the_solves_star_list_survives_the_verify_step(self, steps, tmp_path):
-        make, log = steps
-        ok = dotnet_runner._solve_then_verify(make(), "solve", "verify", tmp_path, "sources")
-        assert ok is True
-        assert log == [("solve", None), (None, "verify")]
-        assert (tmp_path / "sources.rdls").read_bytes() == b"solve stars"
-
-    def test_a_failed_solve_is_not_verified(self, steps, tmp_path):
-        make, log = steps
-        assert dotnet_runner._solve_then_verify(make(solve_ok=False), "solve", "verify", tmp_path, "sources") is False
-        assert log == [("solve", None)]
-
-    def test_a_failed_verify_fails_the_solve(self, steps, tmp_path):
-        make, _ = steps
-        assert dotnet_runner._solve_then_verify(make(verify_ok=False), "solve", "verify", tmp_path, "sources") is False
-
-    def test_without_a_verify_step_the_solve_runs_alone(self, steps, tmp_path):
-        make, log = steps
-        assert dotnet_runner._solve_then_verify(make(), "solve", None, tmp_path, "sources") is True
-        assert log == [("solve", None)]
-
-    def test_verifying_an_existing_wcs_keeps_its_own_star_list(self, steps, tmp_path):
-        """With no solve there is no solve's list to keep: the verify step's list is the answer."""
-        make, log = steps
-        assert dotnet_runner._solve_then_verify(make(), None, "verify", tmp_path, "sources") is True
-        assert log == [(None, "verify")]
-        assert (tmp_path / "sources.rdls").read_bytes() == b"deep-index stars"
+# The verify step's star list, and what its outcome means, are covered in test_verify_evidence.py.

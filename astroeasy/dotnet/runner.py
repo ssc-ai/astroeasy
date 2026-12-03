@@ -19,6 +19,7 @@ from astroeasy.models import (
     ImageMetadata,
     MatchedStar,
     SolveResult,
+    Verification,
     WCSResult,
     WCSStatus,
 )
@@ -93,7 +94,7 @@ def _verify_command(
     failed on the second. Identical inputs then gave different solutions, decided by the host.
 
     Args:
-        wcs_name: WCS file to verify (the solve's output, or an existing WCS).
+        wcs_name: WCS file to verify: PRIOR_WCS, a copy of the solve's output or of an existing WCS.
         input_name: The field: an image or an xylist.
         tweak_command: ``--tweak-order N`` or ``--no-tweak``, as for the solve.
         width_height_args: ``--width W --height H``, as for the solve.
@@ -108,42 +109,112 @@ def _verify_command(
     )
 
 
+# The map the verify step is given. It is kept apart from ``<base>.wcs``, which is where the verify step
+# writes the solution it finds, so a solution left in the run directory can never pass for one it found.
+PRIOR_WCS = "prior.wcs"
+
+# What a solution leaves in the run directory. The verify step's evidence is its own copies of these.
+_SOLUTION_OUTPUTS = (".wcs", ".match", ".solved", ".rdls", ".corr", "-indx.xyls")
+
+# A fresh solution agrees with the map it was given when the two put every point of the inner half of
+# the field within this many pixels of each other. The verify step's re-tweak moves a correct map by
+# about a pixel there; a solution found somewhere else is off by far more.
+AGREEMENT_PX = 5.0
+
+
+def _same_solution(given: Path, found: Path) -> bool:
+    """Whether the solution in ``found`` agrees with the map in ``given`` (see AGREEMENT_PX)."""
+    with fits.open(found) as hdul:
+        header = hdul[0].header
+        width, height = header.get("IMAGEW"), header.get("IMAGEH")
+        found_wcs = WCSResult.from_fits_header(header).to_astropy_wcs()
+    with fits.open(given) as hdul:
+        given_header = hdul[0].header
+        width = width or given_header.get("IMAGEW")
+        height = height or given_header.get("IMAGEH")
+        given_wcs = WCSResult.from_fits_header(given_header).to_astropy_wcs()
+    if not width or not height:
+        width, height = 2.0 * found_wcs.wcs.crpix
+    xs, ys = np.meshgrid(np.array([0.25, 0.5, 0.75]) * width, np.array([0.25, 0.5, 0.75]) * height)
+    pixels = np.column_stack([xs.ravel(), ys.ravel()])
+    sky = found_wcs.all_pix2world(pixels, 0)
+    back = given_wcs.all_world2pix(sky, 0, quiet=True)
+    return bool(np.all(np.hypot(*(back - pixels).T) <= AGREEMENT_PX))
+
+
+def _set_aside(run_directory: Path, base_name: str) -> dict[Path, Path]:
+    """Move the solution outputs out of the verify step's way; returns where each one went."""
+    moved = {}
+    for ext in _SOLUTION_OUTPUTS:
+        path = run_directory / f"{base_name}{ext}"
+        if path.exists():
+            aside = run_directory / f"first-pass{ext}"
+            path.replace(aside)
+            moved[path] = aside
+    return moved
+
+
 def _solve_then_verify(
     run: Callable[[str | None, str | None], bool],
     solve_command: str | None,
     verify_command: str | None,
     run_directory: Path,
     base_name: str,
-) -> bool:
-    """Run the solve, then the verify step separately, keeping the solve's reference-star list.
+) -> Verification | None:
+    """Run the solve, then the verify step on its own, and judge the verify step by what it found.
 
-    solve-field's verify step re-checks a solution against every index covering the field and rewrites
-    ``<base_name>.rdls`` with the stars of whichever index it settles on, usually the deepest: hundreds of
-    mostly faint stars instead of the solving index's few dozen. That file is what a solve returns as its
-    reference stars (``SolveResult.matched_stars``). Letting the verify step swap it changed what a
-    downstream pipeline measured against, even though the verified WCS itself fits the catalog better, so
-    the solve's list is put back after the verify step.
+    The map to verify is ``<base_name>.wcs``: the solve's first pass, or a map the caller wrote there. It
+    is copied to PRIOR_WCS for the verify command, and every earlier solution output is set aside, so the
+    step's outputs are its own. solve-field exits 0 whether or not it confirmed anything, so its exit
+    status only says that the step ran; a nonzero exit still fails the solve, so the answer does not depend
+    on whether the step can run on this host.
+
+    solve-field's verify step also rewrites ``<base_name>.rdls`` with the stars of whichever index it
+    settles on, usually the deepest: hundreds of mostly faint stars instead of the solving index's few
+    dozen. That file is what a solve returns as its reference stars (``SolveResult.matched_stars``), and
+    letting the verify step swap it changed what a downstream pipeline measured against, so a verified
+    solve keeps its own list. A replacement keeps the verify step's: the first pass's stars belong to
+    another field.
 
     Args:
-        run: Runs solve-field: ``run(solve_command, verify_command)`` -> whether there is a solution.
+        run: Runs solve-field: ``run(solve_command, verify_command)``. For a solve, whether it found a
+            solution; for the verify step alone, whether it ran.
         solve_command: The solve, or None when only verifying an existing WCS.
-        verify_command: The verify step, or None when it is turned off.
+        verify_command: The verify step, reading PRIOR_WCS, or None when it is turned off.
         run_directory: Where solve-field writes its output.
         base_name: Base filename of the outputs (``"sources"`` or ``"image"``).
 
     Returns:
-        Whether there is a solution: the solve succeeded and, if it ran, so did the verify step.
+        What the verify step showed (see ``Verification``), or None when there is no solution.
     """
-    if solve_command is None or verify_command is None:
-        return run(solve_command, verify_command)
-    if not run(solve_command, None):
-        return False
-    rdls = run_directory / f"{base_name}.rdls"
-    solve_stars = rdls.read_bytes() if rdls.exists() else None
-    verified = run(None, verify_command)
-    if solve_stars is not None:
-        rdls.write_bytes(solve_stars)
-    return verified
+    if solve_command is not None and not run(solve_command, None):
+        return None
+    if verify_command is None:
+        return Verification.NOT_RUN if solve_command is not None else None
+    solution = run_directory / f"{base_name}.wcs"
+    prior = run_directory / PRIOR_WCS
+    if not solution.exists():
+        return None
+    shutil.copyfile(solution, prior)
+    first_pass = _set_aside(run_directory, base_name)
+    ran = run(None, verify_command)
+    found = ran and solution.exists() and (run_directory / f"{base_name}.match").exists()
+    if not found:
+        for ext in _SOLUTION_OUTPUTS:
+            (run_directory / f"{base_name}{ext}").unlink(missing_ok=True)
+        if not ran or solve_command is None:
+            return None  # the step failed, or nothing confirmed the caller's map
+        for original, aside in first_pass.items():
+            aside.replace(original)
+        logger.warning("verify step found no solution; returning the first-pass solution unverified")
+        return Verification.UNVERIFIED
+    if not _same_solution(prior, solution):
+        logger.warning("verify step found a solution away from the map it was given; returning it as a replacement")
+        return Verification.REPLACED
+    solve_stars = first_pass.get(run_directory / f"{base_name}.rdls")
+    if solve_command is not None and solve_stars is not None:
+        shutil.copyfile(solve_stars, run_directory / f"{base_name}.rdls")
+    return Verification.VERIFIED
 
 
 def _write_sources_fits(
@@ -414,7 +485,7 @@ def solve_field_image(
         # Skipped when the caller turned it off -- except when verifying an existing WCS, where
         # the verify step is the whole operation.
         verify_command = (
-            _verify_command("image.wcs", image_name, tweak_command, width_height_args, config.cpulimit_seconds)
+            _verify_command(PRIOR_WCS, image_name, tweak_command, width_height_args, config.cpulimit_seconds)
             if config.verify_solution or existing_wcs is not None
             else None
         )
@@ -433,7 +504,8 @@ def solve_field_image(
             def run(solve: str | None, verify: str | None) -> bool:
                 return runner(solve, temp_path, verify)
 
-        success = _solve_then_verify(run, solve_field_command, verify_command, temp_path, "image")
+        verification = _solve_then_verify(run, solve_field_command, verify_command, temp_path, "image")
+        success = verification is not None
 
         if success:
             wcs_result = _read_wcs_result(temp_path / "image.wcs")
@@ -455,6 +527,7 @@ def solve_field_image(
             matched_stars=matched_stars,
             detections=[],  # No pre-extracted detections in image mode
             image_metadata=image_metadata,
+            verification=verification,
         )
 
     finally:
@@ -555,7 +628,7 @@ def solve_field(
         # Skipped when the caller turned it off -- except when verifying an existing WCS, where
         # the verify step is the whole operation.
         verify_command = (
-            _verify_command("sources.wcs", "sources.fits", tweak_command, width_height_args, config.cpulimit_seconds)
+            _verify_command(PRIOR_WCS, "sources.fits", tweak_command, width_height_args, config.cpulimit_seconds)
             if config.verify_solution or existing_wcs is not None
             else None
         )
@@ -574,7 +647,8 @@ def solve_field(
             def run(solve: str | None, verify: str | None) -> bool:
                 return runner(solve, temp_path, verify)
 
-        success = _solve_then_verify(run, solve_field_command, verify_command, temp_path, "sources")
+        verification = _solve_then_verify(run, solve_field_command, verify_command, temp_path, "sources")
+        success = verification is not None
 
         if success:
             wcs_result = _read_wcs_result(temp_path / "sources.wcs")
@@ -596,6 +670,7 @@ def solve_field(
             matched_stars=matched_stars,
             detections=detections,
             image_metadata=image_metadata,
+            verification=verification,
         )
 
     finally:
