@@ -51,7 +51,9 @@ each release is approved individually.
    release**. Leave "Set as a pre-release" unchecked — prereleases are skipped
    by design.
 4. The `release-build` job runs unattended: it verifies the tag, lints, tests,
-   builds, and checks the artifacts.
+   builds, and checks the artifacts. Beside it, the `real-solver` job builds
+   the astrometry.net release astroeasy pins and runs the suite against it
+   (see below). Both must pass before the upload can be approved.
 5. A reviewer approves the `pypi` environment in the Actions run. The upload
    then happens.
 
@@ -64,6 +66,14 @@ each release is approved individually.
 - `ruff check` passes.
 - `pytest tests/` passes. Tests needing astrometry.net, Docker, indices, or the
   test-data bundle skip themselves on a bare runner.
+- The tagged commit solves and verifies with the astrometry.net release it pins
+  (`real-solver.yml`, also run on every push and pull request). It builds that
+  release from source and runs `pytest tests/` with
+  `ASTROEASY_REQUIRE_REAL_SOLVER=1`, under which a test that needs the solver
+  fails instead of skipping. That includes a solve, a verified map and a
+  replaced map against an index built from a synthetic catalog
+  (`tests/test_real_solver.py`), and a negative control: a map that
+  astrometry.net's own test index cannot confirm is not reported as verified.
 - The built wheel and sdist filenames carry the expected version.
 - `astroeasy/_vendor/tetra3/LICENSE.txt` is present inside the wheel —
   Apache-2.0 requires the vendored tetra3 license to be redistributed with it.

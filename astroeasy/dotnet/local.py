@@ -1,8 +1,10 @@
 import logging
 import os
-import re
+import shutil
 import subprocess
 from pathlib import Path
+
+from astroeasy.dotnet import solver_version
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +28,15 @@ def run_against_local(
         verify_command: Optional verification command to run after solving.
 
     Returns:
-        True if solve was successful, False otherwise.
+        With a solve: True if it left a .match file and the verify step, if any, ran. With only a verify
+        step: True if the step ran. solve-field exits 0 whether or not the step confirmed anything, so the
+        caller judges that from the files the step wrote (``runner._solve_then_verify``).
     """
     logger.debug(f"[run_against_local] run_directory: {run_directory}")
+
+    if solve_field_command is None and verify_command:
+        # Verifying a map the caller set up: there is no solve, so no .match to wait for.
+        return _run_verify(verify_command, run_directory)
 
     # Run the first solve-field command
     if solve_field_command:
@@ -64,50 +72,46 @@ def run_against_local(
         logger.debug(f"[run_against_local] files in run_directory: {[f.name for f in files]}")
 
     if verify_command and successful_fit:
-        # Run the verification command
-        result = subprocess.run(
-            verify_command.split(),
-            capture_output=True,
-            text=True,
-            cwd=run_directory,
-            env=_SOLVE_ENV,
-        )
-        logger.info("[run_against_local] verification step complete")
+        return _run_verify(verify_command, run_directory)
 
     return successful_fit
 
 
-def test_dotnet_install():
-    try:
-        # Check if solve-field exists in PATH using which/where command
-        which_cmd = "where" if subprocess.os.name == "nt" else "which"
-        location_result = subprocess.run([which_cmd, "solve-field"], capture_output=True, text=True)
+def _run_verify(verify_command: str, run_directory: Path) -> bool:
+    """Run the verify step; True if it ran (exit 0)."""
+    result = subprocess.run(
+        verify_command.split(),
+        capture_output=True,
+        text=True,
+        cwd=run_directory,
+        env=_SOLVE_ENV,
+    )
+    if result.returncode != 0:
+        # Keeping the first-pass WCS here would make the answer depend on whether this host's
+        # verify step can run, so a solve whose verify failed is not a solve.
+        logger.error(
+            f"[run_against_local] verification step failed (solve-field returned "
+            f"{result.returncode}); discarding this solution"
+        )
+        for line in f"{result.stdout}\n{result.stderr}".strip().split("\n")[-10:]:
+            logger.error(f"[solve-field verify] {line}")
+        return False
+    logger.info("[run_against_local] verification step complete")
+    return True
 
-        if location_result.returncode != 0:
-            logger.error("solve-field (Astrometry.net) is not installed or not in PATH")
-            return False
 
-        solve_field_path = location_result.stdout.strip()
-        logger.info(f"solve-field found at: {solve_field_path}")
+def test_dotnet_install() -> bool:
+    """Test that solve-field is on the PATH and is the astrometry.net release astroeasy is pinned to.
 
-        # Get version information
-        result = subprocess.run(["solve-field"], capture_output=True, text=True)
-        revision_match = re.search(r"Revision\s+([\d.]+)", result.stdout)
-
-        if revision_match:
-            version = revision_match.group(1)
-            logger.info(f"solve-field (Astrometry.net) version: {version}")
-            return True
-        else:
-            logger.warning(
-                "solve-field (Astrometry.net) is installed but version could not be determined"
-            )
-            return True
-
-    except FileNotFoundError:
+    Returns:
+        True if it is (or another release is accepted via ASTROEASY_ALLOW_UNPINNED_SOLVER).
+    """
+    solve_field_path = shutil.which("solve-field")
+    if solve_field_path is None:
         logger.error("solve-field (Astrometry.net) is not installed or not in PATH")
         return False
-
+    logger.info(f"solve-field found at: {solve_field_path}")
+    return solver_version.solver_is_acceptable(solver_version.read_solver_revision(None))
 
 if __name__ == "__main__":
     test_dotnet_install()

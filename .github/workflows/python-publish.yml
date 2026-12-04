@@ -3,8 +3,9 @@
 # Trigger:   publishing a Release (not merges to main, not draft releases,
 #            not prereleases -- see the `if:` guard on release-build).
 # Auth:      PyPI Trusted Publishing (OIDC). No API token secret is used.
-# Gate:      the `pypi` environment. Add required reviewers there so a human
-#            must approve before anything reaches PyPI.
+# Gate:      the real-solver job (real-solver.yml) must pass on the tagged
+#            commit, and the `pypi` environment: add required reviewers there
+#            so a human must approve before anything reaches PyPI.
 #
 # One-time setup required before this can succeed -- see docs/RELEASING.md.
 
@@ -110,10 +111,19 @@ jobs:
           name: release-dists
           path: dist/
 
+  real-solver:
+    # The tagged commit must solve and verify with the astrometry.net release
+    # it pins before anything reaches PyPI. Same guard as release-build.
+    if: ${{ !github.event.release.draft && !github.event.release.prerelease }}
+    uses: ./.github/workflows/real-solver.yml
+    with:
+      ref: ${{ github.event.release.tag_name }}
+
   pypi-publish:
     runs-on: ubuntu-latest
     needs:
       - release-build
+      - real-solver
 
     permissions:
       # Mandatory for trusted publishing.

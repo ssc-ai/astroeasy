@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from astroeasy import AstrometryConfig, Detection, ImageMetadata
+# The suite tests astroeasy, not this host's astrometry.net build: run against whatever solve-field is
+# installed, as the suite always has. tests/test_solver_version.py clears this to test the pin itself;
+# set ASTROEASY_ALLOW_UNPINNED_SOLVER=0 to run the whole suite strictly against the pinned release.
+os.environ.setdefault("ASTROEASY_ALLOW_UNPINNED_SOLVER", "1")
+
+from astroeasy import AstrometryConfig, Detection, ImageMetadata  # noqa: E402
 from astroeasy.constants import AstrometryIndexSeries
+from astroeasy.dotnet import runner as dotnet_runner
 from astroeasy.runner import test_install
 
 # Test data directory
@@ -59,6 +66,57 @@ requires_indices = pytest.mark.skipif(
     not _check_indices_available(DEFAULT_INDICES_PATH),
     reason=f"Index files not available at {DEFAULT_INDICES_PATH}",
 )
+
+# The real-solver CI job (.github/workflows/real-solver.yml) sets this. There a real-solver test whose
+# solver or index is missing fails instead of skipping, so the check cannot pass by running nothing.
+REQUIRE_REAL_SOLVER = os.environ.get("ASTROEASY_REQUIRE_REAL_SOLVER") == "1"
+
+
+def real_solver_needs(missing: bool, reason: str) -> pytest.MarkDecorator:
+    """``skipif`` for a test that drives the real solver, except under ASTROEASY_REQUIRE_REAL_SOLVER=1."""
+    if missing and REQUIRE_REAL_SOLVER:
+        return pytest.mark.real_solver_missing(reason=reason)
+    return pytest.mark.skipif(missing, reason=reason)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    mark = item.get_closest_marker("real_solver_missing")
+    if mark is not None:
+        pytest.fail(f"ASTROEASY_REQUIRE_REAL_SOLVER=1, but {mark.kwargs['reason']}", pytrace=False)
+
+
+requires_real_solver = real_solver_needs(
+    not _check_local_install(), "no solve-field of the pinned astrometry.net release is on the PATH"
+)
+
+
+@pytest.fixture
+def docker_over_local_solver(monkeypatch):
+    """The Docker backend's transport, with the container replaced by this host's solve-field: the
+    command runs in the bind-mounted run directory, with the index path the container would see
+    rewritten to the host's. Only the transport is stood in for; the solver is real."""
+    real_run = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "docker":
+            return real_run(cmd, **kwargs)
+        mounts = {
+            w.split("target=", 1)[1]: w.split("source=", 1)[1].split(",", 1)[0]
+            for w in cmd
+            if w.startswith("--mount=")
+        }
+        directory = Path(mounts["/home/starman"])
+        cfg = directory / "astrometry.cfg"
+        cfg.write_text(
+            cfg.read_text().replace(
+                "/usr/local/astrometry/data", mounts["/usr/local/astrometry/data"]
+            )
+        )
+        image_at = next(i for i, w in enumerate(cmd) if not w.startswith("-") and i > 1)
+        return real_run(cmd[image_at + 1 :], cwd=directory, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(dotnet_runner, "ensure_pinned_solver", lambda docker_image: None)
 
 
 @pytest.fixture

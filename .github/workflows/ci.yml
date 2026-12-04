@@ -5,7 +5,9 @@
 # release turn CI red on untouched code.
 #
 # Tests needing astrometry.net, Docker, or index files skip themselves (see
-# tests/conftest.py). Test data is NOT in git -- it is fetched from a release.
+# tests/conftest.py), except in the real-solver job, which builds the pinned
+# astrometry.net release and fails if those tests cannot run (see
+# real-solver.yml). Test data is NOT in git -- it is fetched from a release.
 
 name: CI
 
@@ -72,6 +74,9 @@ jobs:
 
       - name: Run tests
         run: uv run pytest tests/ -v
+
+  real-solver:
+    uses: ./.github/workflows/real-solver.yml
 
   build:
     runs-on: ubuntu-latest
