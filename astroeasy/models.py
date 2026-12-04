@@ -54,8 +54,8 @@ class Verification(str, Enum):
     count (see ``astroeasy.dotnet.runner._solve_then_verify``).
     """
 
-    VERIFIED = "verified"  # it found a solution that agrees with the map it was given
-    REPLACED = "replaced"  # it found a solution somewhere else: a replacement, not a confirmation
+    VERIFIED = "verified"  # it found the field of the map it was given (a re-tweak can move it a few px)
+    REPLACED = "replaced"  # it found a solution of another field: a replacement, not a confirmation
     UNVERIFIED = "unverified"  # it found nothing; a fresh solve's first pass is returned as it was
     NOT_RUN = "not_run"  # the verify step was turned off
 

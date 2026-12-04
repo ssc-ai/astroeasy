@@ -35,9 +35,9 @@ survey fields the image centre moved by up to 0.9″ (about a pixel) between two
   Docker runner. The local runner skipped the verify step for a map the caller supplied, because it
   looked for the `.match` file only a solve leaves. Now both runners run the step, the earlier solution
   is set aside first, and only the step's own outputs count. `SolveResult.verification` says what it
-  found: `verified` (a solution that agrees with the map it was given), `replaced` (a solution somewhere
-  else), or nothing, in which case a fresh solve's first pass is returned as it was, labelled
-  `unverified`, and a caller's map fails.
+  found: `verified` (the field of the map it was given, re-tweaked), `replaced` (another field: the
+  two maps more than 5% of the frame apart somewhere in its inner half), or nothing, in which case a
+  fresh solve's first pass is returned as it was, labelled `unverified`, and a caller's map fails.
 - **The verify step replaced the solution's reference-star list.** It rewrites `<base>.rdls` with the
   stars of whichever index it settles on, usually the deepest: hundreds of mostly faint stars instead of
   the solving index's few dozen. That file is what a solve returns as `matched_stars`, so a working

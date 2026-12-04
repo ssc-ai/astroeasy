@@ -9,8 +9,8 @@ verify step at all for a map the caller supplied, because it looked for a ``.mat
 
 Now the earlier solution is set aside before the verify step runs, and the step's own outputs decide:
 
-- ``VERIFIED``: it found a solution that agrees with the map it was given.
-- ``REPLACED``: it found a solution, but somewhere else: a replacement, not a confirmation.
+- ``VERIFIED``: it found the field of the map it was given (its re-tweak can move it a few pixels).
+- ``REPLACED``: it found a solution, but of another field: a replacement, not a confirmation.
 - ``UNVERIFIED``: it found nothing. After a fresh solve the first-pass solution is returned as it was,
   labelled so; for a map the caller supplied there is nothing to return, and the solve fails.
 """
@@ -204,16 +204,30 @@ class TestASuppliedMap:
 
 
 class TestAgreement:
-    """Agreement is judged over the inner half of the field, where a re-tweak moves a map least."""
+    """Agreement means the same field: judged over the inner half of the field, where a re-tweak moves
+    a map least, to a tolerance scaled to the frame."""
 
     def test_a_re_tweak_agrees(self, tmp_path):
         write_map(tmp_path / "a.wcs")
         write_map(tmp_path / "b.wcs", crpix=(514.0, 511.0))
         assert dotnet_runner._same_solution(tmp_path / "a.wcs", tmp_path / "b.wcs")
 
-    def test_a_map_moved_by_more_than_the_tolerance_does_not(self, tmp_path):
+    def test_a_re_tweak_of_several_pixels_agrees(self, tmp_path):
+        """On a real 2048 px frame the verify step confirmed the first pass against a deeper index (56
+        matched stars against 33, the same sky tile) and its re-tweak moved one inner-half point 6.1 px."""
         write_map(tmp_path / "a.wcs")
-        write_map(tmp_path / "b.wcs", crpix=(512.5 + dotnet_runner.AGREEMENT_PX + 1.0, 512.5))
+        write_map(tmp_path / "b.wcs", crpix=(512.5 + 6.1, 512.5))
+        assert dotnet_runner._same_solution(tmp_path / "a.wcs", tmp_path / "b.wcs")
+
+    def test_a_map_moved_by_more_than_the_tolerance_does_not(self, tmp_path):
+        tolerance = dotnet_runner.AGREEMENT_FRACTION * SIZE
+        write_map(tmp_path / "a.wcs")
+        write_map(tmp_path / "b.wcs", crpix=(512.5 + tolerance + 1.0, 512.5))
+        assert not dotnet_runner._same_solution(tmp_path / "a.wcs", tmp_path / "b.wcs")
+
+    def test_another_field_does_not(self, tmp_path):
+        write_map(tmp_path / "a.wcs")
+        write_map(tmp_path / "b.wcs", ra=HERE + 0.2)  # about two frames of this map away
         assert not dotnet_runner._same_solution(tmp_path / "a.wcs", tmp_path / "b.wcs")
 
 

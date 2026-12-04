@@ -116,14 +116,16 @@ PRIOR_WCS = "prior.wcs"
 # What a solution leaves in the run directory. The verify step's evidence is its own copies of these.
 _SOLUTION_OUTPUTS = (".wcs", ".match", ".solved", ".rdls", ".corr", "-indx.xyls")
 
-# A fresh solution agrees with the map it was given when the two put every point of the inner half of
-# the field within this many pixels of each other. The verify step's re-tweak moves a correct map by
-# about a pixel there; a solution found somewhere else is off by far more.
-AGREEMENT_PX = 5.0
+# A fresh solution agrees with the map it was given, i.e. it is the same field, when the two put every
+# point of the inner half of the field within this fraction of the frame's larger side of each other.
+# The verify step's re-tweak moves a map by up to several pixels there: on one 2048 px frame it
+# confirmed the first pass against a deeper index and moved an inner-half point 6.1 px. A solution of
+# another field is off by about a frame or more. 5% of the frame (102 px at 2048) sits between the two.
+AGREEMENT_FRACTION = 0.05
 
 
 def _same_solution(given: Path, found: Path) -> bool:
-    """Whether the solution in ``found`` agrees with the map in ``given`` (see AGREEMENT_PX)."""
+    """Whether the solution in ``found`` is the field of the map in ``given`` (see AGREEMENT_FRACTION)."""
     with fits.open(found) as hdul:
         header = hdul[0].header
         width, height = header.get("IMAGEW"), header.get("IMAGEH")
@@ -139,7 +141,8 @@ def _same_solution(given: Path, found: Path) -> bool:
     pixels = np.column_stack([xs.ravel(), ys.ravel()])
     sky = found_wcs.all_pix2world(pixels, 0)
     back = given_wcs.all_world2pix(sky, 0, quiet=True)
-    return bool(np.all(np.hypot(*(back - pixels).T) <= AGREEMENT_PX))
+    tolerance = AGREEMENT_FRACTION * max(float(width), float(height))
+    return bool(np.all(np.hypot(*(back - pixels).T) <= tolerance))
 
 
 def _set_aside(run_directory: Path, base_name: str) -> dict[Path, Path]:
