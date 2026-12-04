@@ -60,6 +60,15 @@ survey fields the image centre moved by up to 0.9″ (about a pixel) between two
   `None` when there is no solution). A replacement keeps the verify step's reference-star list, since
   the solve's belongs to another field; a verified solve keeps the solve's.
 
+- **A real-solver check in CI and the release** (`.github/workflows/real-solver.yml`). It builds the
+  pinned astrometry.net release from source and runs the suite against it with
+  `ASTROEASY_REQUIRE_REAL_SOLVER=1`, under which a test whose solver or index is missing fails instead
+  of skipping. It runs on every push and pull request, and a release cannot reach PyPI without it.
+  `tests/test_real_solver.py` solves a synthetic field against an index built for the test, through
+  both runners: a fresh solve is verified and lands within 0.05 px of the truth, the true map is
+  verified, and a map a degree off is replaced, not verified. The negative control
+  (`ASTROEASY_NEGATIVE_CONTROL_INDEX`, astrometry.net's own `solver/index-9918.fits`) runs there too.
+
 ### Changed
 
 - **The Docker image builds astrometry.net 0.99** (`ARG ASTROMETRY_NET_REF=0.99`) instead of whatever

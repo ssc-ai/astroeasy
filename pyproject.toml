@@ -69,6 +69,7 @@ addopts = [
 ]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "real_solver_missing(reason): a real-solver test whose solver or index is missing, under ASTROEASY_REQUIRE_REAL_SOLVER=1 (fails instead of skipping)",
 ]
 
 [tool.coverage.run]

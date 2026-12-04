@@ -39,7 +39,12 @@ from astroeasy.dotnet import docker as dotnet_docker
 from astroeasy.dotnet import local as dotnet_local
 from astroeasy.dotnet import runner as dotnet_runner
 
-from .conftest import requires_indices, requires_local_install
+from .conftest import (
+    real_solver_needs,
+    requires_indices,
+    requires_local_install,
+    requires_real_solver,
+)
 
 SIZE = 1024
 HERE, NOWHERE, ELSEWHERE = (
@@ -379,39 +384,10 @@ def test_a_fresh_solve_with_the_verify_step_off_says_so(
 NEGATIVE_CONTROL_INDEX = os.environ.get("ASTROEASY_NEGATIVE_CONTROL_INDEX")
 
 
-@pytest.fixture
-def docker_over_local_solver(monkeypatch):
-    """The Docker backend's transport, with the container replaced by this host's solve-field: the
-    command runs in the bind-mounted run directory, with the index path the container would see
-    rewritten to the host's. Only the transport is stood in for; the solver is real."""
-    real_run = subprocess.run
-
-    def run(cmd, **kwargs):
-        if cmd[0] != "docker":
-            return real_run(cmd, **kwargs)
-        mounts = {
-            w.split("target=", 1)[1]: w.split("source=", 1)[1].split(",", 1)[0]
-            for w in cmd
-            if w.startswith("--mount=")
-        }
-        directory = Path(mounts["/home/starman"])
-        cfg = directory / "astrometry.cfg"
-        cfg.write_text(
-            cfg.read_text().replace(
-                "/usr/local/astrometry/data", mounts["/usr/local/astrometry/data"]
-            )
-        )
-        image_at = next(i for i, w in enumerate(cmd) if not w.startswith("-") and i > 1)
-        return real_run(cmd[image_at + 1 :], cwd=directory, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(dotnet_runner, "ensure_pinned_solver", lambda docker_image: None)
-
-
-@requires_local_install
-@pytest.mark.skipif(
+@requires_real_solver
+@real_solver_needs(
     not (NEGATIVE_CONTROL_INDEX and Path(NEGATIVE_CONTROL_INDEX).is_file()),
-    reason="set ASTROEASY_NEGATIVE_CONTROL_INDEX to astrometry.net's solver/index-9918.fits",
+    "ASTROEASY_NEGATIVE_CONTROL_INDEX does not name astrometry.net's solver/index-9918.fits",
 )
 @pytest.mark.parametrize(
     "docker_image", [None, "astrometry-cli"], ids=["local", "docker transport"]

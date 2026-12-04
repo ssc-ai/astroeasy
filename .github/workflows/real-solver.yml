@@ -1,0 +1,104 @@
+# Run the suite against the astrometry.net release astroeasy pins, built from source.
+#
+# The test job in ci.yml has no solver, so every test that drives one skips there. This job builds the
+# pinned release (ASTROMETRY_NET_VERSION in astroeasy/constants.py) and runs the suite with
+# ASTROEASY_REQUIRE_REAL_SOLVER=1, under which a real-solver test whose solver or index is missing
+# FAILS instead of skipping. It runs, at least:
+#
+#   - tests/test_real_solver.py: solve, verify, and replace a map, through both backends, against an
+#     index built from a synthetic catalog;
+#   - the negative control in tests/test_verify_evidence.py: a map that astrometry.net's own
+#     solver/index-9918.fits cannot confirm is not reported as verified.
+#
+# Called from ci.yml (every push and pull request) and python-publish.yml (a release cannot reach PyPI
+# unless this passes on the tagged commit).
+#
+# The build follows the Dockerfile's (same tag, serial `make`, ARCH_FLAGS="" so the binaries are not
+# tuned to one CPU) without `make py` / `make extra`, which solving from a star list does not use. It
+# is cached per pinned release and runner image. The Docker image itself is not built here: the Docker
+# backend's tests run its command line against this build (see docker_over_local_solver).
+
+name: Real solver
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test. Empty means the caller's.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  real-solver:
+    # Pinned, not -latest: the cached build links this image's cfitsio and wcslib.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: uv sync --all-extras --frozen
+
+      - name: Read the pinned astrometry.net release
+        run: |
+          PIN="$(uv run python -c 'from astroeasy.constants import ASTROMETRY_NET_VERSION as v; print(v)')"
+          echo "pinned astrometry.net release: ${PIN}"
+          echo "ASTROMETRY_NET_VERSION=${PIN}" >> "$GITHUB_ENV"
+          echo "SOLVER_HOME=${HOME}/astrometry.net-${PIN}" >> "$GITHUB_ENV"
+
+      - name: Install the solver's build and runtime libraries
+        # The Dockerfile's list, less libnetpbm10-dev, which ubuntu-24.04 does not carry and solving
+        # from a star list does not need. Needed on a cache hit too: the binaries link cfitsio and wcslib.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config swig libcairo2-dev netpbm libpng-dev libjpeg-dev \
+            zlib1g-dev libbz2-dev libcfitsio-dev wcslib-dev
+
+      - name: Restore the solver build
+        id: solver-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SOLVER_HOME }}
+          key: astrometry-net-${{ env.ASTROMETRY_NET_VERSION }}-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-v1
+
+      - name: Build the pinned release
+        if: steps.solver-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --branch "${ASTROMETRY_NET_VERSION}" --depth 1 \
+            https://github.com/dstndstn/astrometry.net.git "${RUNNER_TEMP}/astrometry.net"
+          cd "${RUNNER_TEMP}/astrometry.net"
+          # Serial, as the Dockerfile builds it: the top-level Makefile races under -j.
+          export ARCH_FLAGS=""
+          make
+          make install INSTALL_DIR="${SOLVER_HOME}"
+          # The negative control's index ships in the source tree, not in the install.
+          cp solver/index-9918.fits "${SOLVER_HOME}/"
+
+      - name: Put the solver on the PATH
+        run: |
+          echo "${SOLVER_HOME}/bin" >> "$GITHUB_PATH"
+          echo "solve-field reports release $("${SOLVER_HOME}/bin/solve-field" --version)"
+
+      - name: Fetch test data
+        # tests/data/*.fits and *.txt are gitignored and live in the
+        # test-data-v1 release. Fixtures error rather than skip without them.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run python scripts/fetch_test_data.py
+
+      - name: Run the tests against the pinned solver
+        env:
+          ASTROEASY_ALLOW_UNPINNED_SOLVER: "0"
+          ASTROEASY_REQUIRE_REAL_SOLVER: "1"
+          ASTROEASY_NEGATIVE_CONTROL_INDEX: ${{ env.SOLVER_HOME }}/index-9918.fits
+        run: uv run pytest tests/ -v -rs
